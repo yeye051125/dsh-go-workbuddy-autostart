@@ -1,0 +1,62 @@
+{
+  "name": "local-workbuddy-credits",
+  "version": "0.3.1",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "WorkBuddy 积分",
+      "en": "WB credits"
+    },
+    "icon": "coin",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "credits",
+          "icon": "coin",
+          "panel": "buddy"
+        }
+      ],
+      "turn.note": [
+        {
+          "id": "note"
+        }
+      ],
+      "composer.actions": [
+        {
+          "id": "refresh",
+          "label": {
+            "zh": "刷新积分",
+            "en": "Credits"
+          },
+          "icon": "refresh"
+        }
+      ],
+      "panels": [
+        {
+          "id": "buddy",
+          "title": {
+            "zh": "WorkBuddy 积分",
+            "en": "WB credits"
+          },
+          "icon": "wallet",
+          "placement": [
+            "chat.panel",
+            "session.tab",
+            "features"
+          ]
+        }
+      ]
+    }
+  }
+}
