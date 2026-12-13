@@ -13,6 +13,7 @@ dsh-go 的模型请求走本机 WorkBuddy 面板代理（`http://127.0.0.1:7863/
 | 对话进行中 | 面板掉线自动补救（限频 60 秒一次） |
 | 常驻显示 | 输入框上方显示「余 3,942 · 本次 12」，每轮回复在回合脚注记本轮消耗 |
 | 手动 | 积分面板里可「启动控制器」「开关自动打开」 |
+| 自检 | 面板里点「自检」：bridge / 面板 / 后台屏 / 应用名 / 工具名，一次说清并写进日志 |
 | 排障 | 每次启动的每段耗时都写进日志 |
 
 ## 安装：把下面这句话丢给 dsh-go 的 AI
@@ -23,6 +24,7 @@ dsh-go 的模型请求走本机 WorkBuddy 面板代理（`http://127.0.0.1:7863/
 安装这个 dsh-go 插件：https://github.com/yeye051125/dsh-go-workbuddy-autostart
 把仓库里的 package 目录复制到 ${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits，
 执行 dsh plugin --profile web add 那个目录，然后重启引擎。
+装完帮我跑一下仓库里的 scripts/probe.sh，把输出贴给我。
 ```
 
 它要执行的就是这三条（也可以是四步，看它怎么选）：
@@ -51,6 +53,25 @@ dsh plugin --profile web add "$P"
 
 2. App 输入框上方出现「余 · 本次」的积分条，发一句话能正常回。
 
+## 兼容性：哪些手机能用，哪些不行
+
+| 条件 | 结果 |
+|---|---|
+| Android 14+ 且开了不打扰模式（Shizuku / Root / 自连 ADB） | 完整体验：在后台屏里启动，dsh-go 全程不丢前台 |
+| Android 14+ 但没开不打扰模式 | 前台打开 + 按返回键，能用，代价是 App 会闪一下后台 |
+| Android 8–13 | 同上（这些系统没有「不打扰后台屏」），能用 |
+| 手机操控（无障碍）没开 / 用的是远程主机 | 插件只做健康检查，不会帮你开 App |
+| iPhone 或非 dsh-go 引擎 | 用不上——插件跑在手机本机引擎里 |
+| 没登录 WorkBuddy 账号 | 面板起不来，装了也没有意义 |
+
+代码兜底的三件事（v0.4.0 起）：
+
+- **应用名不一样**：`WorkBuddy` → `Work Buddy` → 包名 依次尝试，成功一次就记住；也可以用 `config.json` 里的 `appName` / `appPackage` 直接指定
+- **桥接工具名不一样**：先 `tools/list` 探测（`phone.open`、`app.open` 这种带前缀的写法），探测不到就用原名
+- **面板端口不是 7863**：从 profile 的 `baseURL` 自动读，读不到才退回 7863
+
+代码管不了的三件事：App 内部桥接协议升级（升级后可能要改插件）、ROM 的后台冻结（把 dsh-go 和 WorkBuddy 都加进电池白名单）、WorkBuddy 自己的账号状态。
+
 ## 前提
 
 - dsh-go Android 版 + **本机引擎**（插件装在本机才有用，远程主机不适用）
@@ -66,7 +87,9 @@ dsh plugin --profile web add "$P"
 {
   "openOnBoot": true,        // 引擎启动时自动打开
   "backgroundOpen": true,    // 优先用不打扰后台屏
-  "returnAfterOpen": true    // 前台打开时，按返回键把界面还给 dsh-go
+  "returnAfterOpen": true,   // 前台打开时，按返回键把界面还给 dsh-go
+  "appName": "",             // 应用名不一样就填这里，比如 "Work Buddy"
+  "appPackage": ""           // 或者直接给包名，比如 "com.xxx.workbuddy"
 }
 ```
 
@@ -83,6 +106,14 @@ rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits"
 
 - `refused`：手机操控被别的会话占着，或被「任务中断」挡下；
 - `background screen did not serve the panel`：不打扰模式里面板没起服务，会自动退回前台再试一次。
+
+点和面板里的「自检」，日志里会多一行 `diag:`，长这样：
+
+```
+diag: bridge=ok | panel=down:7863 | bg=failed | app=WorkBuddy | tools=open,key,notify,screen | dsh=v0.4.0
+```
+
+`bridge=missing` 说明 App 里「手机操控」没开；`bg=failed` 说明后台屏这条没走通（会退前台）；`app=` 后面是真正打开成功的名字。也可以直接跑 `sh scripts/probe.sh`，把同样的信息一次打印出来。
 
 ## 原理与已知限制
 

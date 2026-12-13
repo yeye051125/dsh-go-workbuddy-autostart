@@ -117,11 +117,14 @@ function errorText(zh, code) {
 // 引擎启动或面板掉线时，通过 dsh-go 的手机桥接把它的 App 拉起来；
 // 桥接不可用（没开手机操控、换了远程主机）就安静跳过，不影响对话。
 const BRIDGE_JSON = '/var/lib/dsh-app/phone/bridge.json'
-const WB_APP = 'WorkBuddy'
+// 应用名在不同 ROM / 语言下会不一样（WorkBuddy / Work Buddy / 包名），
+// 挨个试，命中一个就记住，后面直接用它。
+const APP_ALIASES = ['WorkBuddy', 'Work Buddy', 'WorkBuddy 控制器', 'workbuddy']
+const APP_MISS = /(找不到|没有该|没有此|不存在|未知应用|not\s?found|no\s?such|unknown\s?app|invalid\s?app)/i
 const WAKE_GAP_MS = 60_000
 const WAKE_WAIT_MS = 20_000
 const LOG_MAX = 16 * 1024
-const PLUGIN_VERSION = '0.3.0'
+const PLUGIN_VERSION = '0.4.0'
 const PHONE_SESSION_ID = 'dsh-go-workbuddy'
 const CONFIG_URL = new URL('../config.json', import.meta.url)
 
@@ -131,6 +134,9 @@ let waking = null
 let lastWakeNote = ''
 let booting = null
 let noticeUntil = 0
+let activeApp = '' // 上次成功打开的 app 名（应用名探测结果）
+let bgState = 'unknown' // unknown | ok | failed（只做诊断，不改变行为）
+let toolMap = null // tools/list 的缓存；null = 还没探测
 
 function logLine(text) {
   try {
@@ -159,45 +165,42 @@ function phoneBridgeMissing() {
   }
 }
 
+// config.json 的缓存：既是运行时开关，也能覆盖兼容性参数（appName / appPackage）。
+let compatCache = { at: 0, data: {} }
+
+function compat() {
+  const now = Date.now()
+  if (compatCache.at && now - compatCache.at < 30_000) return compatCache.data
+  let data = {}
+  try {
+    data = JSON.parse(readFileSync(CONFIG_URL, 'utf8')) ?? {}
+  } catch {
+    // 没有 config.json：全用默认值。
+  }
+  compatCache = { at: now, data }
+  return data
+}
+
 // 是否优先在「不打扰后台屏」里打开，这样 dsh-go 不会失去前台。默认尝试。
 function backgroundEnabled() {
-  try {
-    const config = JSON.parse(readFileSync(CONFIG_URL, 'utf8'))
-    return config?.backgroundOpen !== false
-  } catch {
-    return true
-  }
+  return compat().backgroundOpen !== false
 }
 
 // 打开 WorkBuddy 后是否把前台还给 dsh-go，默认开。
 function returnEnabled() {
-  try {
-    const config = JSON.parse(readFileSync(CONFIG_URL, 'utf8'))
-    return config?.returnAfterOpen !== false
-  } catch {
-    return true
-  }
+  return compat().returnAfterOpen !== false
 }
 
 // 默认每次引擎启动都把控制器带到前台；不想要可以设 false 改成只按需拉起。
 function bootOpenEnabled() {
-  try {
-    const config = JSON.parse(readFileSync(CONFIG_URL, 'utf8'))
-    return config?.openOnBoot !== false
-  } catch {
-    return true
-  }
+  return compat().openOnBoot !== false
 }
 
 function writeConfig(patch) {
-  let config = {}
-  try {
-    config = JSON.parse(readFileSync(CONFIG_URL, 'utf8')) ?? {}
-  } catch {
-    // No config yet.
-  }
+  const config = { ...compat() }
   try {
     writeFileSync(CONFIG_URL, JSON.stringify({ ...config, ...patch }, null, 2) + '\n')
+    compatCache = { at: 0, data: {} }
     return true
   } catch {
     return false
@@ -231,6 +234,26 @@ function portOpen(port, timeoutMs = 800) {
     sock.once('connect', () => finish(true))
     sock.once('error', () => finish(false))
   })
+}
+
+// App 的工具名可能带前缀（phone.open / app.open / app_open），先问一次 tools/list
+// 再照着映射；问不到就用原名，行为跟以前一样。
+async function resolveTool(call, toolName) {
+  try {
+    if (!toolMap) {
+      const listed = await call('tools/list', {})
+      const tools = Array.isArray(listed?.result?.tools) ? listed.result.tools : []
+      toolMap = new Map(tools.map((tool) => [String(tool?.name ?? ''), true]))
+    }
+    if (!toolMap || toolMap.size === 0) return toolName
+    if (toolMap.has(toolName)) return toolName
+    for (const name of toolMap.keys()) {
+      if (name.endsWith('.' + toolName) || name.endsWith('/' + toolName) || name.endsWith('_' + toolName)) return name
+    }
+    return toolName
+  } catch {
+    return toolName
+  }
 }
 
 // 用一个最小 MCP 客户端，经手机桥接调用 App 的 open 工具。
@@ -289,11 +312,12 @@ function phoneTool(toolName, toolArgs, { note = true, acceptError = false } = {}
             finish(false)
             return
           }
+          const tool = await resolveTool(call, toolName)
           // App 按「会话 + 本次运行」追踪手机任务；不带这份元数据的调用
           // 会被当成上一轮没结束的任务，之后再调就一律被拒。
           const runId = `wb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
           const opened = await call('tools/call', {
-            name: toolName,
+            name: tool,
             arguments: toolArgs,
             _meta: {
               'dsh-go/phone-caller': {
@@ -347,8 +371,65 @@ function phoneTool(toolName, toolArgs, { note = true, acceptError = false } = {}
   })
 }
 
-function wakeWorkBuddy(target = WB_APP, options = {}) {
-  return phoneTool('open', options.background ? { app: target, background: true } : { app: target }, options)
+// 应用名的候选列表：记住的名字 → config 指定 → 内置别名。
+function appCandidates() {
+  const cfg = compat()
+  const list = []
+  const push = (name) => {
+    const text = String(name ?? '').trim()
+    if (text !== '' && !list.includes(text)) list.push(text)
+  }
+  push(activeApp)
+  push(cfg.appName)
+  push(cfg.appPackage)
+  for (const name of APP_ALIASES) push(name)
+  return list
+}
+
+// 打开结果里出现应用名 / 包名，才认为起来的是我们的 App，
+// 免得给别的窗口误按返回键。
+function openedOurs(note) {
+  const text = String(note ?? '')
+  if (text === '') return false
+  if (/work\s?buddy/i.test(text)) return true
+  if (activeApp !== '' && text.includes(activeApp)) return true
+  const pkg = String(compat().appPackage ?? '')
+  return pkg !== '' && text.includes(pkg)
+}
+
+function wakeWorkBuddy(options = {}, target = '') {
+  return (async () => {
+    const list = target ? [target] : appCandidates()
+    for (const name of list) {
+      lastWakeNote = ''
+      const ok = await phoneTool('open', options.background ? { app: name, background: true } : { app: name }, options)
+      if (ok) {
+        if (name !== activeApp) logLine(`app: using "${name}"`)
+        activeApp = name
+        return true
+      }
+      // 只有「这个应用名不存在」才换下一个名字；手机操控被占用之类的错误，
+      // 换名字也一样失败，直接收手，免得把排队中的任务越堆越多。
+      if (!APP_MISS.test(lastWakeNote)) break
+    }
+    return false
+  })()
+}
+
+// 自检：把「到底缺哪一步」一次说清楚。结果同时写日志，手机上也能看。
+async function diagnose() {
+  const port = panelPort(config().base)
+  const bridgeOk = !phoneBridgeMissing()
+  const panelUp = await portOpen(port, 500)
+  const cfg = compat()
+  return [
+    `bridge=${bridgeOk ? 'ok' : 'missing(手机操控没开?)'}`,
+    `panel=${panelUp ? 'up' : 'down'}:${port}`,
+    `bg=${bgState}`,
+    `app=${activeApp || cfg.appName || APP_ALIASES[0]}`,
+    `tools=${toolMap ? [...toolMap.keys()].join(',') : '未探测'}`,
+    `dsh=v${PLUGIN_VERSION}`,
+  ]
 }
 
 // 唤起后把界面还给 dsh-go；App 不允许 open 它自己，所以按一次返回键。
@@ -387,7 +468,8 @@ async function ensureController() {
       if (backgroundEnabled()) {
         lastWakeNote = ''
         const bgAt = Date.now()
-        sent = await wakeWorkBuddy(WB_APP, { background: true })
+        sent = await wakeWorkBuddy({ background: true })
+        bgState = sent ? 'ok' : 'failed'
         logLine(`wake: bg-open ${sent ? 'sent' : 'refused'} in ${Date.now() - bgAt}ms${lastWakeNote ? ' · ' + lastWakeNote.slice(0, 60) : ''}`)
         usedBackground = sent
       }
@@ -397,7 +479,7 @@ async function ensureController() {
         sent = await wakeWorkBuddy()
         logLine(`wake: ${sent ? 'sent' : 'refused'} in ${Date.now() - at}ms${lastWakeNote ? ' · ' + lastWakeNote.slice(0, 60) : ''}`)
       }
-      if (sent && !usedBackground && returnEnabled() && /WorkBuddy/.test(lastWakeNote)) await backToApp()
+      if (sent && !usedBackground && returnEnabled() && openedOurs(lastWakeNote)) await backToApp()
       const deadline = Date.now() + WAKE_WAIT_MS
       do {
         if (await portOpen(port)) {
@@ -424,7 +506,7 @@ async function bootLink() {
   const port = panelPort(config().base)
   const alreadyUp = await portOpen(port)
   const enabled = bootOpenEnabled()
-  logLine(`boot: v${PLUGIN_VERSION} · panel ${alreadyUp ? 'up' : 'down'} · openOnBoot ${enabled ? 'on' : 'off'}`)
+  logLine(`boot: v${PLUGIN_VERSION} · panel ${alreadyUp ? 'up' : 'down'} · openOnBoot ${enabled ? 'on' : 'off'} · bridge ${phoneBridgeMissing() ? 'missing' : 'ok'}`)
   if (alreadyUp) {
     // 面板已经在跑，没必要再唤起一次：省 2 秒，也不会在后台屏里叠一份。
     controller = 'ready'
@@ -448,7 +530,8 @@ async function bootLink() {
   if (backgroundEnabled()) {
     lastWakeNote = ''
     const bgAt = Date.now()
-    const bgOk = await wakeWorkBuddy(WB_APP, { background: true })
+    const bgOk = await wakeWorkBuddy({ background: true })
+    bgState = bgOk ? 'ok' : 'failed'
     logLine(`boot: bg-open ${bgOk ? 'sent' : 'refused'} in ${Date.now() - bgAt}ms${lastWakeNote ? ' · ' + lastWakeNote.slice(0, 60) : ''}`)
     if (bgOk) {
       sent = true
@@ -465,7 +548,7 @@ async function bootLink() {
   }
   // WorkBuddy 起来了会占住前台：等它就位后按一次返回，界面回到 dsh-go，
   // 它自己退到后台继续跑面板服务。App 拒绝打开 dsh-go 自身，所以用返回键。
-  if (sent && !usedBackground && returnEnabled() && /WorkBuddy/.test(lastWakeNote)) await backToApp()
+  if (sent && !usedBackground && returnEnabled() && openedOurs(lastWakeNote)) await backToApp()
   // 打开成功后就耐心等面板自己起来（WorkBuddy 冷启动比较慢），不再反复打扰它。
   const deadline = Date.now() + (sent ? 60_000 : 12_000)
   const settleAt = Date.now()
@@ -483,7 +566,7 @@ async function bootLink() {
       lastWakeNote = ''
       const ok = await wakeWorkBuddy()
       logLine(`boot: fallback open ${ok ? 'sent' : 'refused'} in ${Date.now() - settleAt}ms`)
-      if (ok && returnEnabled() && /WorkBuddy/.test(lastWakeNote)) await backToApp()
+      if (ok && returnEnabled() && openedOurs(lastWakeNote)) await backToApp()
     }
     await new Promise((done) => setTimeout(done, 800))
   }
@@ -820,6 +903,7 @@ export function apply(ctx) {
               items: [
                 { label: zh ? '刷新' : 'Refresh', action: 'refresh', style: 'primary' },
                 { label: zh ? '启动控制器' : 'Start app', action: 'wake' },
+                { label: zh ? '自检' : 'Diagnose', action: 'diagnose' },
                 {
                   label: bootOpenEnabled()
                     ? (zh ? '关闭自动打开' : 'Stop auto-open')
@@ -905,6 +989,14 @@ export function apply(ctx) {
           if (!saved) return { toast: '保存失败，请检查插件目录' }
           return {
             toast: next ? '以后每次启动都打开 WorkBuddy' : '以后只在需要时启动',
+            refresh: true,
+          }
+        },
+        // 卡住时点这个：把 bridge / panel / 后台屏 / 应用名 / 工具名 一次讲清楚。
+        diagnose: () => {
+          void diagnose().then((lines) => logLine('diag: ' + lines.join(' | '))).catch(() => {})
+          return {
+            toast: `自检已写入日志 · bridge ${phoneBridgeMissing() ? 'missing' : 'ok'} · bg ${bgState}`,
             refresh: true,
           }
         },
