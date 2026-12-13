@@ -1,5 +1,13 @@
 # dsh-go · WorkBuddy 自动关联启动
 
+<div align="center">
+
+[![Stars](https://img.shields.io/github/stars/yeye051125/dsh-go-workbuddy-autostart?style=social)](https://github.com/yeye051125/dsh-go-workbuddy-autostart/stargazers)
+
+**觉得有用就点一下 ⭐ Star** —— 一颗星就是继续把它做得更好的理由。
+
+</div>
+
 **一句话：打开 dsh-go 时，自动把手机上的 WorkBuddy 控制器拉起来。**
 
 dsh-go 的模型请求走本机 WorkBuddy 面板代理（`http://127.0.0.1:7863/v1`），积分也在那个面板里发。控制器没在跑的时候：面板端口不通 → 请求全失败；积分接口读不到 → 余额显示 `--`。这个插件补的就是这一步，你只要开 App，剩下它自己做完。
