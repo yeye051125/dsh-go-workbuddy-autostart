@@ -1,50 +1,66 @@
 # dsh-go · WorkBuddy 自动关联启动
 
-给 dsh-go 手机 App 写的一个本地插件：**打开 dsh-go 时，自动把手机上的 WorkBuddy 控制器拉起来**，让 dsh-go 走本机面板代理时积分和模型请求都正常。
+**一句话：打开 dsh-go 时，自动把手机上的 WorkBuddy 控制器拉起来。**
 
-> dsh-go 通过 `http://127.0.0.1:7863/v1` 使用 WorkBuddy 账号池的积分；控制器没在跑，积分就读不到、请求也会失败。这个插件补上了这一步。
+dsh-go 的模型请求走本机 WorkBuddy 面板代理（`http://127.0.0.1:7863/v1`），积分也在那个面板里发。控制器没在跑的时候：面板端口不通 → 请求全失败；积分接口读不到 → 余额显示 `--`。这个插件补的就是这一步，你只要开 App，剩下它自己做完。
 
-## 做了什么
+## 作用
 
 | 时机 | 行为 |
 |---|---|
-| 引擎启动 | 面板通着：跳过（约 0.3 秒完成，不重复开）；没通：**在「不打扰后台屏」里打开 WorkBuddy**，dsh-go 全程不丢前台 |
-| 关联成功 | 输入框上方小字显示「已关联 WorkBuddy · 可对话」8 秒，然后回到积分显示 |
-| 对话进行中 | 面板掉线会自动补救（限频 60 秒一次） |
-| 常驻显示 | 输入框上方显示「余 3,942 · 本次 12」；每轮回复后在回合脚注显示本轮消耗 |
-| 手动 | 积分面板里可「启动控制器」「关闭/开启自动打开」 |
-| 排障 | 每次启动的每一段耗时都写进日志 |
+| 引擎启动 | 面板已在跑 → 跳过（约 0.3 秒，不重复开）；没跑 → **在「不打扰后台屏」里把 WorkBuddy 打开**，dsh-go 全程不丢前台 |
+| 关联成功 | 输入框上方显示「已关联 WorkBuddy · 可对话」8 秒，然后回到积分 |
+| 对话进行中 | 面板掉线自动补救（限频 60 秒一次） |
+| 常驻显示 | 输入框上方显示「余 3,942 · 本次 12」，每轮回复在回合脚注记本轮消耗 |
+| 手动 | 积分面板里可「启动控制器」「开关自动打开」 |
+| 排障 | 每次启动的每段耗时都写进日志 |
 
-## 前提
+## 安装：把下面这句话丢给 dsh-go 的 AI
 
-- dsh-go Android 版，**本机引擎**（远程主机不适用，插件装在本机才有用）
-- App 里打开**手机操控**（无障碍）
-- 想要「不抢前台」需要开启**不打扰模式**（Android 14+，Shizuku / Root / 自连 ADB 任一；保持亮屏解锁）
-  - 没开也能用：会退回「前台打开 + 按返回键」，代价是 dsh-go 会闪一下后台，可能触发 App 的「对话同步中断 / 重新同步」
-- 模型的 provider `baseURL` 指向 WorkBuddy 面板（`http://127.0.0.1:7863/v1`）
+复制这一段，发给手机 dsh-go 里的 AI，它自己会装：
 
-## 安装
+```
+安装这个 dsh-go 插件：https://github.com/yeye051125/dsh-go-workbuddy-autostart
+把仓库里的 package 目录复制到 ${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits，
+执行 dsh plugin --profile web add 那个目录，然后重启引擎。
+```
 
-复制到插件目录并注册（在手机的 Ubuntu 环境里执行）：
+它要执行的就是这三条（也可以是四步，看它怎么选）：
 
 ```sh
+cd /tmp && curl -fL -o wb.zip https://github.com/yeye051125/dsh-go-workbuddy-autostart/archive/refs/heads/main.zip
+unzip -oq wb.zip && cd dsh-go-workbuddy-autostart-main
+
 P="${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits"
-cp -r package "$P"
+mkdir -p "$(dirname "$P")" && cp -r package "$P"
 dsh plugin --profile web add "$P"
 ```
 
-然后到 App 的引擎页**重启引擎**（插件的 `lib/` 改动只在引擎启动时加载）。
+最后到 App 的引擎页**重启引擎**——插件的 `lib/` 只在引擎启动时加载，不重启不生效。
 
-卸载：
+> 不想让 AI 动手也行：下载 [main.zip](https://github.com/yeye051125/dsh-go-workbuddy-autostart/archive/refs/heads/main.zip) 或 [v0.3.1 发布包](https://github.com/yeye051125/dsh-go-workbuddy-autostart/releases/download/v0.3.1/dsh-go-workbuddy-autostart.zip)，解压后把 `package` 拷到上面那个路径，再跑 `dsh plugin --profile web add`。
 
-```sh
-dsh plugin --profile web remove local-workbuddy-credits
-rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits"
-```
+## 装好怎么确认
+
+1. 引擎重启后看日志 `$DSH_HOME/dsh-app/workbuddy-autostart.log`，出现下面两行就算成功：
+
+   ```
+   boot: v0.3.1 · panel down · openOnBoot on
+   boot: controller ready in 3049ms
+   ```
+
+2. App 输入框上方出现「余 · 本次」的积分条，发一句话能正常回。
+
+## 前提
+
+- dsh-go Android 版 + **本机引擎**（插件装在本机才有用，远程主机不适用）
+- App 里打开**手机操控**（无障碍）
+- 想要「不抢前台」需要开**不打扰模式**（Android 14+，Shizuku / Root / 自连 ADB 任选一个，保持亮屏解锁）；没开也能用，会退回「前台打开 + 按返回键」，代价是 App 会闪一下后台，可能触发「对话同步中断」
+- 模型 provider 的 `baseURL` 指向 `http://127.0.0.1:7863/v1`
 
 ## 配置
 
-运行时配置写在插件目录的 `config.json`（面板里的开关也会改它）：
+运行时配置在插件目录的 `config.json`，面板里的开关也会改它：
 
 ```json
 {
@@ -54,17 +70,19 @@ rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits"
 }
 ```
 
-## 日志
+## 卸载
 
-`$DSH_HOME/dsh-app/workbuddy-autostart.log`，形如：
-
-```
-boot: v0.3.1 · panel down · openOnBoot on
-boot: bg-open sent in 1905ms · 已在后台屏打开 …
-boot: controller ready in 3049ms
+```sh
+dsh plugin --profile web remove local-workbuddy-credits
+rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits"
 ```
 
-出问题先看这份日志：`refused` 一般是手机操控被别的会话占着或被「任务中断」挡下；`background screen did not serve the panel` 是不打扰模式里面板没起服务，会自动退回前台再试一次。
+## 日志与排障
+
+日志：`$DSH_HOME/dsh-app/workbuddy-autostart.log`。常见两条：
+
+- `refused`：手机操控被别的会话占着，或被「任务中断」挡下；
+- `background screen did not serve the panel`：不打扰模式里面板没起服务，会自动退回前台再试一次。
 
 ## 原理与已知限制
 
