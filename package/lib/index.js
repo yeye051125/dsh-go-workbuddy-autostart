@@ -124,7 +124,7 @@ const APP_MISS = /(找不到|没有该|没有此|不存在|未知应用|not\s?fo
 const WAKE_GAP_MS = 60_000
 const WAKE_WAIT_MS = 20_000
 const LOG_MAX = 16 * 1024
-const PLUGIN_VERSION = '0.4.0'
+const PLUGIN_VERSION = '0.5.0'
 const PHONE_SESSION_ID = 'dsh-go-workbuddy'
 const CONFIG_URL = new URL('../config.json', import.meta.url)
 
@@ -153,6 +153,30 @@ function logLine(text) {
     writeFileSync(file, prev + new Date().toISOString() + ' ' + text + '\n')
   } catch {
     // Logging must never break the credits plugin.
+  }
+}
+
+// dsh-go 大版本升级时，dshGo 服务的方法可能改名/改签名。把它的方法清单
+// 和缺了哪个槽位写到诊断文件里：插件因此失效时，AI 照这份清单改一行就行。
+function surfaceKeys(service) {
+  const keys = new Set()
+  try {
+    for (let proto = service; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      for (const key of Object.getOwnPropertyNames(proto)) if (key !== 'constructor') keys.add(key)
+    }
+  } catch {
+    // Diagnostics only.
+  }
+  return [...keys].sort()
+}
+
+function writeDiag(lines) {
+  try {
+    const dir = join(dshHome(), 'dsh-app')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'workbuddy-autostart.diag.txt'), lines.join('\n') + '\n')
+  } catch {
+    // Diagnostics must never break the plugin.
   }
 }
 
@@ -802,15 +826,38 @@ export function apply(ctx) {
     })
     .catch(() => {})
 
+  // dsh-go 0.2.x 的 dshGo 服务提供 on / strip / turnNote / panel 四个方法。
+  // 升级后如果哪个改名或缺失，只跳过那一块并留诊断，不让整块面板连带失效。
   ctx.inject(['dshGo'], (ctx) => {
     poll()
+    const missing = []
+    const dshGo = ctx.dshGo
+    const slot = (name) => (...args) => {
+      const fn = dshGo?.[name]
+      if (typeof fn !== 'function') {
+        if (!missing.includes(name)) missing.push(name)
+        return undefined
+      }
+      try {
+        return fn.apply(dshGo, args)
+      } catch (error) {
+        logLine(`surface: ${name} threw · ${String(error?.message ?? error).slice(0, 140)}`)
+        return undefined
+      }
+    }
+    const on = slot('on')
+    const strip = slot('strip')
+    const turnNote = slot('turnNote')
+    const panel = slot('panel')
+    const surfaceLine = `dshGo methods: ${surfaceKeys(dshGo).join(', ') || '(none)'}`
+    logLine(surfaceLine)
 
-    ctx.dshGo.on('refresh', () => {
+    on('refresh', () => {
       poll(true).then(pushStrip).catch(() => {})
       return { toast: '正在刷新积分' }
     })
 
-    ctx.dshGo.strip('credits', (scope, emit, caps) => {
+    strip('credits', (scope, emit, caps) => {
       const zh = !String(caps?.locale ?? '').startsWith('en')
       const sid = String(scope?.sessionId ?? '')
       stripSessionId = sid
@@ -836,7 +883,7 @@ export function apply(ctx) {
       }
     })
 
-    ctx.dshGo.turnNote('note', (scope, emit, caps) => {
+    turnNote('note', (scope, emit, caps) => {
       const zh = !String(caps?.locale ?? '').startsWith('en')
       const sid = String(scope?.sessionId ?? '')
       const turnValue = scope?.turnId
@@ -863,7 +910,7 @@ export function apply(ctx) {
       return () => clearTimeout(timer)
     })
 
-    ctx.dshGo.panel('buddy', {
+    panel('buddy', {
       view: (scope, caps) => {
         const zh = !String(caps?.locale ?? '').startsWith('en')
         return {
@@ -1002,6 +1049,21 @@ export function apply(ctx) {
         },
       },
     })
+
+    const line = missing.length === 0
+      ? 'surface: on/strip/turnNote/panel 都在'
+      : `surface: 缺失 ${missing.join(', ')}（dsh-go 升级改了 API？见仓库 README「升级后失效」）`
+    logLine(line)
+    writeDiag([
+      `plugin: local-workbuddy-credits v${PLUGIN_VERSION}`,
+      `time: ${new Date().toISOString()}`,
+      `dshGo methods: ${surfaceKeys(dshGo).join(', ') || '(none)'}`,
+      `missing slots: ${missing.join(', ') || '(none)'}`,
+      `bridge: ${phoneBridgeMissing() ? 'missing' : 'ok'}`,
+      `panel: ${panelPort(config().base)}`,
+      '',
+      '—— 交给 AI 时说：按这份清单对齐 dshGo 的方法名，改 package/lib/index.js 里的 slot() 调用。',
+    ])
   })
 }
 

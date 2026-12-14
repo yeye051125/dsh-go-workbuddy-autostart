@@ -50,12 +50,36 @@ dsh plugin --profile web add "$P"
 
 > 不想让 AI 动手也行：下载 [main.zip](https://github.com/yeye051125/dsh-go-workbuddy-autostart/archive/refs/heads/main.zip) 或 [v0.3.1 发布包](https://github.com/yeye051125/dsh-go-workbuddy-autostart/releases/download/v0.3.1/dsh-go-workbuddy-autostart.zip)，解压后把 `package` 拷到上面那个路径，再跑 `dsh plugin --profile web add`。
 
+## dsh-go 升级后失效了？还是丢给 AI
+
+App 一升级，插件大概率会因为版本声明或内部接口变动而装不上 / 不显示。别自己抠代码，复制下面这段发给手机里的 AI：
+
+```
+我的 dsh-go 插件在 App 升级后不能用了，帮我修：
+仓库 https://github.com/yeye051125/dsh-go-workbuddy-autostart
+
+1. 先跑 sh scripts/probe.sh，拿 plugin_engines_dsh / dsh_version / diag 三段输出；
+2. 报错里有 incompatible-version：改 package/package.json 的 engines.dsh，
+   让它包含当前 dsh 版本（例如 ">=0.2.1-rc.2 <0.4.0-0"），再重新 add；
+3. diag 里 missing slots 不为空：说明 dshGo 改了方法名，
+   按 diag 里的 "dshGo methods" 清单改 package/lib/index.js 里 slot('...') 那几行；
+4. 改完重新注册插件 + 重启引擎，把新的 diag 和日志尾巴贴给我。
+```
+
+它要用的三份证据都在手机里：
+
+- `$DSH_HOME/dsh-app/workbuddy-autostart.log` —— 每次启动的分段耗时
+- `$DSH_HOME/dsh-app/workbuddy-autostart.diag.txt` —— 插件加载时自动写的诊断（dshGo 方法清单 + 缺哪个槽位）
+- `sh scripts/probe.sh` —— 一条命令把上面两样 + 版本/桥接/端口一起打出来
+
+> 急着用可以先临时放行旧版本：`dsh plugin --profile web allow-version local-workbuddy-credits@0.4.0 --dsh-version <当前版本> --accept-risk`。放行只是让 loader 不强拦，接口真变了还是得按上面第 3 步改。
+
 ## 装好怎么确认
 
 1. 引擎重启后看日志 `$DSH_HOME/dsh-app/workbuddy-autostart.log`，出现下面两行就算成功：
 
    ```
-   boot: v0.3.1 · panel down · openOnBoot on
+   boot: v0.5.0 · panel down · openOnBoot on · bridge ok
    boot: controller ready in 3049ms
    ```
 
@@ -63,8 +87,11 @@ dsh plugin --profile web add "$P"
 
 ## 兼容性：哪些手机能用，哪些不行
 
+当前版本 **v0.5.0**：`engines.dsh` 放宽到 `>=0.2.1-rc.2 <0.4.0-0`，**已适配 dsh-go 0.3.0-rc.1**（0.2.x 也照旧能装）。dsh-go 0.3.0-rc.1 起会在安装和加载时按 `engines.dsh` 判定 `incompatible-version`，范围不对会直接被拒——这就是 v0.4.0 在升级后「装不上」的原因。
+
 | 条件 | 结果 |
 |---|---|
+| dsh-go 0.3.0-rc.1 | 可装可用（v0.5.0 起）；旧版范围会被判 incompatible，见上面「升级后失效」 |
 | Android 14+ 且开了不打扰模式（Shizuku / Root / 自连 ADB） | 完整体验：在后台屏里启动，dsh-go 全程不丢前台 |
 | Android 14+ 但没开不打扰模式 | 前台打开 + 按返回键，能用，代价是 App 会闪一下后台 |
 | Android 8–13 | 同上（这些系统没有「不打扰后台屏」），能用 |
@@ -77,6 +104,8 @@ dsh plugin --profile web add "$P"
 - **应用名不一样**：`WorkBuddy` → `Work Buddy` → 包名 依次尝试，成功一次就记住；也可以用 `config.json` 里的 `appName` / `appPackage` 直接指定
 - **桥接工具名不一样**：先 `tools/list` 探测（`phone.open`、`app.open` 这种带前缀的写法），探测不到就用原名
 - **面板端口不是 7863**：从 profile 的 `baseURL` 自动读，读不到才退回 7863
+
+v0.5.0 又加了一条：**dshGo 服务方法变了不连坐**——`on` / `strip` / `turnNote` / `panel` 逐个能力探测，缺哪个只跳过那一块，并把方法清单写进 `workbuddy-autostart.diag.txt`。
 
 代码管不了的三件事：App 内部桥接协议升级（升级后可能要改插件）、ROM 的后台冻结（把 dsh-go 和 WorkBuddy 都加进电池白名单）、WorkBuddy 自己的账号状态。
 
@@ -118,7 +147,7 @@ rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-go/plugins/local-workbuddy-credits"
 点和面板里的「自检」，日志里会多一行 `diag:`，长这样：
 
 ```
-diag: bridge=ok | panel=down:7863 | bg=failed | app=WorkBuddy | tools=open,key,notify,screen | dsh=v0.4.0
+diag: bridge=ok | panel=down:7863 | bg=failed | app=WorkBuddy | tools=open,key,notify,screen | dsh=v0.5.0
 ```
 
 `bridge=missing` 说明 App 里「手机操控」没开；`bg=failed` 说明后台屏这条没走通（会退前台）；`app=` 后面是真正打开成功的名字。也可以直接跑 `sh scripts/probe.sh`，把同样的信息一次打印出来。
